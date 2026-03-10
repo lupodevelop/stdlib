@@ -1,9 +1,101 @@
-// TODO: IPv6 URI parse tests
-// https://github.com/elixir-lang/elixir/blob/2d43b9670f54c4d8e0be1ee4d2ee8f99d7378480/lib/elixir/test/elixir/uri_test.exs
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleam/uri
+
+// IPv6 URI parse tests – make sure the parser round-trips bracketed
+// literals and accepts a wide variety of valid addresses.  These cases
+// previously failed on the Erlang FFI and on the JS fallback.
+// https://github.com/elixir-lang/elixir/blob/2d43b9670f54c4d8e0be1ee4d2ee8f99d7378480/lib/elixir/test/elixir/uri_test.exs
+
+pub fn ipv6_brackets_test() {
+  let assert Ok(parsed) = uri.parse("http://[2600:1406:bc00:53::b81e:94c8]")
+  assert parsed.host == Some("[2600:1406:bc00:53::b81e:94c8]")
+  assert uri.to_string(parsed) == "http://[2600:1406:bc00:53::b81e:94c8]/"
+}
+
+pub fn ipv6_with_path_test() {
+  let assert Ok(parsed) =
+    uri.parse("http://[2600:1406:bc00:53::b81e:94c8]/wobble")
+  assert uri.to_string(parsed) == "http://[2600:1406:bc00:53::b81e:94c8]/wobble"
+}
+
+pub fn ipv6_with_port_test() {
+  let assert Ok(parsed) =
+    uri.parse("http://[2600:1406:bc00:53::b81e:94c8]:8080/path")
+  assert parsed.host == Some("[2600:1406:bc00:53::b81e:94c8]")
+  assert parsed.port == Some(8080)
+  assert uri.to_string(parsed)
+    == "http://[2600:1406:bc00:53::b81e:94c8]:8080/path"
+}
+
+pub fn ipv6_compressed_test() {
+  let assert Ok(parsed) = uri.parse("http://[::1]")
+  assert parsed.host == Some("[::1]")
+  assert uri.to_string(parsed) == "http://[::1]/"
+}
+
+pub fn parse_ipv6_host_with_path_query_fragment_test() {
+  let assert Ok(parsed) =
+    uri.parse("http://[2001:db8::2:1]/foo/bar?baz=bif#blah")
+  assert parsed.scheme == Some("http")
+  assert parsed.host == Some("[2001:db8::2:1]")
+  assert parsed.path == "/foo/bar"
+  assert parsed.query == Some("baz=bif")
+  assert parsed.fragment == Some("blah")
+  assert parsed.port == None
+  assert parsed.userinfo == None
+}
+
+pub fn parse_malformed_many_opening_brackets_in_host_test() {
+  assert uri.parse("http://[[[[[[[[[[]/") == Error(Nil)
+}
+
+pub fn parse_malformed_nested_opening_bracket_in_host_test() {
+  assert uri.parse("http://[[::1]/") == Error(Nil)
+}
+
+pub fn parse_malformed_unclosed_bracket_host_test() {
+  assert uri.parse("http://[::1[/") == Error(Nil)
+}
+
+pub fn parse_malformed_question_mark_within_bracket_host_test() {
+  assert uri.parse("http://[::1?bad]/") == Error(Nil)
+}
+
+pub fn parse_malformed_slash_within_bracket_host_test() {
+  assert uri.parse("http://[::1/bad]/") == Error(Nil)
+}
+
+// additional sanity checks not present in PR 913
+
+pub fn ipv6_uppercase_test() {
+  // ensure A–F upper case are accepted
+  let assert Ok(parsed) = uri.parse("http://[2001:DB8::1]")
+  assert parsed.host == Some("[2001:DB8::1]")
+  assert uri.to_string(parsed) == "http://[2001:DB8::1]/"
+}
+
+pub fn ipv6_mixedcase_test() {
+  let assert Ok(parsed) = uri.parse("http://[2001:dB8:ABcd::]")
+  assert parsed.host == Some("[2001:dB8:ABcd::]")
+}
+
+pub fn parse_ipv6_with_invalid_char_test() {
+  // 'g' is not a hex digit
+  assert uri.parse("http://[::g]/") == Error(Nil)
+}
+
+pub fn parse_bracket_followed_by_text_error_test() {
+  // characters immediately after closing bracket and before slash should error
+  assert uri.parse("http://[::1]foo") == Error(Nil)
+}
+
+pub fn parse_double_closing_bracket_test() {
+  assert uri.parse("http://[::1]]/") == Error(Nil)
+}
+
+// end IPv6 tests
 
 pub fn full_parse_scheme_test() {
   let assert Ok(parsed) =

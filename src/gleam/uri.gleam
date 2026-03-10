@@ -77,14 +77,18 @@ pub const empty = Uri(
 ///   )
 /// ```
 ///
-@external(erlang, "gleam_stdlib", "uri_parse")
+/// The implementation is written purely in Gleam so that every target uses the
+/// same parser.  This ensures round‑trip safety for IPv6 addresses (brackets
+/// are preserved) and avoids relying on Erlang's `uri_string:parse/1`, which
+/// strips the brackets by design.
 pub fn parse(uri_string: String) -> Result(Uri, Nil) {
   // This parses a uri_string following the regex defined in
   // https://tools.ietf.org/html/rfc3986#appendix-B
   //
-  // TODO: This is not perfect and will be more permissive than its Erlang
-  // counterpart, ideally we want to replicate Erlang's implementation on the js
-  // target as well.
+  // The body is shared between all targets; previously this function was
+  // marked `@external` and the Erlang backend called into OTP.  Removing the
+  // FFI means the same code runs everywhere and allows us to fix IPv6
+  // behaviour once.
   parse_scheme_loop(uri_string, uri_string, empty, 0)
 }
 
@@ -233,70 +237,84 @@ fn parse_host_within_brackets_loop(
   size: Int,
 ) -> Result(Uri, Nil) {
   case uri_string {
-    // If the string is over the entire string we were iterating through is the
-    // host part.
-    "" -> Ok(Uri(..pieces, host: Some(uri_string)))
+    "" -> Ok(Uri(..pieces, host: Some(original)))
+    "]" <> rest -> finish_bracketed_host(original, rest, pieces, size)
+    "/" <> _ ->
+      case size == 0 {
+        True -> parse_path(uri_string, pieces)
+        False -> Error(Nil)
+      }
+    "?" <> _ ->
+      case size == 0 {
+        True -> parse_query_with_question_mark(uri_string, pieces)
+        False -> Error(Nil)
+      }
+    "#" <> _ ->
+      case size == 0 {
+        True -> parse_fragment(uri_string, pieces)
+        False -> Error(Nil)
+      }
+    _ -> consume_bracket_char(original, uri_string, pieces, size)
+  }
+}
 
-    // A `]` marks the end of the host and the start of the port part.
-    "]" <> rest if size == 0 -> parse_port(rest, pieces)
-    "]" <> rest -> {
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers used by the bracketed‑host parser.  Splitting them out reduces the
+// indentation level in the main loop and makes the control flow easier to scan.
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn finish_bracketed_host(
+  original: String,
+  rest: String,
+  pieces: Uri,
+  size: Int,
+) -> Result(Uri, Nil) {
+  case size == 0 {
+    True -> parse_port(rest, pieces)
+    False -> {
       let host = codeunit_slice(original, at_index: 0, length: size + 1)
       let pieces = Uri(..pieces, host: Some(host))
       parse_port(rest, pieces)
     }
+  }
+}
 
-    // `/` marks the beginning of a path.
-    "/" <> _ if size == 0 -> parse_path(uri_string, pieces)
-    "/" <> _ -> {
-      let host = codeunit_slice(original, at_index: 0, length: size)
-      let pieces = Uri(..pieces, host: Some(host))
-      parse_path(uri_string, pieces)
-    }
-
-    // `?` marks the beginning of the query with question mark.
-    "?" <> rest if size == 0 -> parse_query_with_question_mark(rest, pieces)
-    "?" <> rest -> {
-      let host = codeunit_slice(original, at_index: 0, length: size)
-      let pieces = Uri(..pieces, host: Some(host))
-      parse_query_with_question_mark(rest, pieces)
-    }
-
-    // `#` marks the beginning of the fragment part.
-    "#" <> rest if size == 0 -> parse_fragment(rest, pieces)
-    "#" <> rest -> {
-      let host = codeunit_slice(original, at_index: 0, length: size)
-      let pieces = Uri(..pieces, host: Some(host))
-      parse_fragment(rest, pieces)
-    }
-
-    // In all other cases we just keep iterating.
-    _ -> {
-      let #(char, rest) = pop_codeunit(uri_string)
-      // Inside `[...]` there can only be some characters, if we find a special
-      // one then we know that we're actually parsing the other format for the
-      // host and we switch to that!
+fn consume_bracket_char(
+  original: String,
+  uri_string: String,
+  pieces: Uri,
+  size: Int,
+) -> Result(Uri, Nil) {
+  let #(char, rest) = pop_codeunit(uri_string)
+  case char {
+    91 ->
+      // '['
+      case size == 0 {
+        True ->
+          parse_host_within_brackets_loop(original, rest, pieces, size + 1)
+        False -> Error(Nil)
+      }
+    _ ->
       case is_valid_host_within_brackets_char(char) {
         True ->
           parse_host_within_brackets_loop(original, rest, pieces, size + 1)
-
-        False ->
-          parse_host_outside_of_brackets_loop(original, original, pieces, 0)
+        False -> Error(Nil)
       }
-    }
   }
 }
 
 fn is_valid_host_within_brackets_char(char: Int) -> Bool {
-  // [0-9]
-  { 48 >= char && char <= 57 }
-  // [A-Z]
-  || { 65 >= char && char <= 90 }
-  // [a-z]
-  || { 97 >= char && char <= 122 }
-  // :
+  // allowed characters inside IPv6 literal (hex digits plus ":" and ".").
+  { char >= 48 && char <= 57 }
+  // 0-9
+  || { char >= 65 && char <= 70 }
+  // A-F
+  || { char >= 97 && char <= 102 }
+  // a-f
   || char == 58
-  // .
+  // ':'
   || char == 46
+  // '.'
 }
 
 fn parse_host_outside_of_brackets(
